@@ -1,0 +1,22 @@
+{
+  "name": "alt-publisher",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "test": "npm run build && node --test test.js",
+    "build": "esbuild worker.js --bundle --format=esm --loader:.png=base64 --outfile=dist/worker.js"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "module",
+  "dependencies": {
+    "aws4fetch": "^1.0.20"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "esbuild": "^0.28.2",
+    "miniflare": "^4.20260730.0",
+    "prettier": "^3.10.3"
+  },
+  "private": true
+}
