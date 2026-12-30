@@ -4,12 +4,13 @@
   "description": "",
   "scripts": {
     "test": "npm run build && node --test test.js",
-    "build": "esbuild worker.js --bundle --format=esm --loader:.png=base64 --outfile=dist/worker.js"
+    "build": "esbuild worker.js --bundle --format=esm --loader:.png=base64 --external:cloudflare:workers --minify --outfile=dist/worker.js"
   },
   "keywords": [],
   "author": "",
   "type": "module",
   "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.5.0",
     "aws4fetch": "^1.0.20"
   },
   "devDependencies": {

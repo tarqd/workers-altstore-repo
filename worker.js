@@ -1,3 +1,4 @@
+import { oauth } from "./oauth.js";
 import { call, tools, load, feed } from "./catalog.js";
 import { InputError, upload } from "./upload.js";
 import icon from "./icon.png";
@@ -9,14 +10,6 @@ const methods = (allow) =>
 async function mcp(env, req) {
   if (req.headers.has("origin") && req.headers.get("origin") !== env.ORIGIN)
     return new Response(null, { status: 403 });
-  if (
-    !env.ADMIN_TOKEN ||
-    req.headers.get("authorization") !== "Bearer " + env.ADMIN_TOKEN
-  )
-    return new Response(null, {
-      status: 401,
-      headers: { "WWW-Authenticate": "Bearer" },
-    });
   if (req.method !== "POST") return methods("POST");
   if (!req.headers.get("content-type")?.startsWith("application/json"))
     return new Response(null, { status: 415 });
@@ -127,10 +120,22 @@ async function read(env, req, path) {
   return new Response(file.body, { status: range ? 206 : 200, headers });
 }
 
-async function route(req, env) {
+async function route(req, env, ctx) {
   const url = new URL(req.url);
   if (url.origin !== env.ORIGIN) return missing();
-  if (url.pathname === "/mcp") return mcp(env, req);
+  if (
+    url.pathname === "/mcp" &&
+    env.ADMIN_TOKEN &&
+    req.headers.get("authorization") === "Bearer " + env.ADMIN_TOKEN
+  )
+    return mcp(env, req);
+  if (
+    url.pathname === "/mcp" ||
+    url.pathname === "/authorize" ||
+    url.pathname.startsWith("/.well-known/") ||
+    url.pathname.startsWith("/oauth/")
+  )
+    return oauth(env.ORIGIN, mcp).fetch(req, env, ctx);
   const put = /^\/upload\/([a-f0-9-]{36})\/([a-f0-9]{64})$/.exec(url.pathname);
   if (put && env.UPLOAD_KEY) return upload(env, req, url, put[1], put[2]);
   const prefix = "/s/" + env.READ_KEY + "/";
@@ -140,12 +145,14 @@ async function route(req, env) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     try {
-      const response = await route(req, env);
+      const original = await route(req, env, ctx);
+      const response = new Response(original.body, original);
       response.headers.set("Cache-Control", "private, no-store");
       response.headers.set("X-Robots-Tag", "noindex");
-      response.headers.set("Referrer-Policy", "no-referrer");
+      if (!response.headers.has("Referrer-Policy"))
+        response.headers.set("Referrer-Policy", "no-referrer");
       return response;
     } catch (e) {
       return e instanceof InputError

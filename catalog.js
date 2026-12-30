@@ -103,6 +103,8 @@ export const tools = Object.entries(definitions).map(
       required,
       additionalProperties: false,
     },
+    securitySchemes: [{ type: "oauth2", scopes: ["repo:manage"] }],
+    _meta: { securitySchemes: [{ type: "oauth2", scopes: ["repo:manage"] }] },
     annotations: {
       readOnlyHint: name.startsWith("get_"),
       destructiveHint: name.startsWith("delete_"),

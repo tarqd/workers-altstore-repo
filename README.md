@@ -18,13 +18,21 @@ In Feather, open Sources, add a source and paste the secret source.json link fro
 
 ## Connect the agent
 
-For Codex, with FEATHER_TOKEN set in the environment where Codex runs:
+### ChatGPT
+
+Create a custom app in ChatGPT's Apps settings with developer mode enabled. Set the MCP server URL to https://alt-publisher.tarq.workers.dev/mcp and select OAuth. Use automatic client registration. Leave client credentials blank. On the Feather Publisher page at https://alt-publisher.tarq.workers.dev/authorize enter the separate owner password from the private access file, then allow access. Never paste the owner password into chat.
+
+The OAuth server accepts ChatGPT metadata documents and dynamic registration with ChatGPT callbacks. It requires PKCE S256 and owner approval. The repo:manage permission gives full management access, including deletions and access to the private source link. Access tokens last one hour. Refresh tokens rotate and grants last 30 days. Reconnect when the grant expires. The Worker checks the owner password fingerprint associated with each grant. Rotating OWNER_PASSWORD invalidates access from prior grants.
+
+### Codex
+
+With FEATHER_TOKEN set in the environment where Codex runs:
 
 ```bash
 codex mcp add feather --url https://alt-publisher.tarq.workers.dev/mcp --bearer-token-env-var FEATHER_TOKEN
 ```
 
-Other MCP clients must support Streamable HTTP with an Authorization bearer header. No OAuth flow is configured. Keep the management token in client configuration. Anyone with the source link can read all visible apps and download their releases. Do not submit it to public validators or mirrors.
+Codex and other bearer clients can use the same Streamable HTTP endpoint with the management token. Keep the management token in client configuration. Anyone with the source link can read all visible apps and download their releases. Do not submit it to public validators or mirrors.
 
 ### Publish with an MCP agent
 
@@ -44,12 +52,14 @@ The default signed URL lasts 30 minutes. For files up to 64 MiB, use an ordinary
 
 ## Maintenance
 
-Run `npm ci && npm test` on Node 24. Tests start Miniflare on loopback port 18962 and use the official MCP client. Run `npm run build` to bundle dist/worker.js. Deploy as a Cloudflare ES module Worker using compatibility date 2026-06-01, with the following bindings. Preserve existing secrets on updates.
+Run `npm ci && npm test` on Node 24. Tests start Miniflare on loopback port 18962 and use the official MCP client. Run `npm run build` to bundle dist/worker.js. Deploy as a Cloudflare ES module Worker using compatibility date 2026-06-01 and the global_fetch_strictly_public compatibility flag, with the following bindings. Preserve existing secrets on updates.
 
 | Binding | Value |
 | --- | --- |
 | STORE | Private R2 bucket alt-publisher |
 | ORIGIN | https://alt-publisher.tarq.workers.dev without trailing slash |
+| OAUTH_KV | Dedicated KV namespace alt-publisher-oauth |
+| OWNER_PASSWORD | Independent random high-entropy secret for approving ChatGPT connections |
 | ADMIN_TOKEN | Independent random 32-byte hex secret for MCP |
 | READ_KEY | Independent random 32-byte hex secret in the subscription path |
 | UPLOAD_KEY | Independent random 32-byte hex secret for upload signatures |

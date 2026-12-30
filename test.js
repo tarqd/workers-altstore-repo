@@ -8,6 +8,7 @@ const origin = "http://127.0.0.1:18962";
 const bindings = {
   ORIGIN: origin,
   ADMIN_TOKEN: "token",
+  OWNER_PASSWORD: "test-password",
   READ_KEY: "read",
   UPLOAD_KEY: "upload",
 };
@@ -23,6 +24,8 @@ async function setup(t, extra = {}) {
     scriptPath: "dist/worker.js",
     compatibilityDate: "2026-06-01",
     r2Buckets: ["STORE"],
+    kvNamespaces: ["OAUTH_KV"],
+    compatibilityFlags: ["global_fetch_strictly_public"],
     bindings: { ...bindings, ...extra },
   });
   await mf.ready;
@@ -150,4 +153,108 @@ test("multipart stream to R2", async (t) => {
     buildVersion: "1",
   });
   assert.equal(r.size, size);
+});
+
+import { randomBytes, createHash } from "node:crypto";
+
+test("ChatGPT registration, owner approval, PKCE, MCP calls and refresh", async (t) => {
+  await setup(t);
+  const endpoint = origin + "/mcp";
+  const resp = await fetch(endpoint);
+  assert.equal(resp.status, 401);
+  const discovery = resp.headers
+    .get("www-authenticate")
+    .match(/resource_metadata="([^"]+)"/)[1];
+  const resource = await (await fetch(discovery)).json();
+  assert.equal(resource.resource, endpoint);
+  const meta = await (
+    await fetch(origin + "/.well-known/oauth-authorization-server")
+  ).json();
+  const redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect";
+  const register = (uri) =>
+    fetch(meta.registration_endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_name: "ChatGPT",
+        redirect_uris: [uri],
+        token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"],
+      }),
+    });
+  assert.equal((await register("https://invalid.example/")).status, 400);
+  const registered = await register(redirect_uri);
+  const { client_id } = await registered.json();
+  assert.ok(client_id);
+  const code_verifier = randomBytes(32).toString("base64url");
+  const code_challenge = createHash("sha256")
+    .update(code_verifier)
+    .digest("base64url");
+  const params = {
+    client_id,
+    redirect_uri,
+    code_challenge,
+    code_challenge_method: "S256",
+    resource: endpoint,
+    scope: "repo:manage offline_access",
+    response_type: "code",
+    state: "my-random-state",
+  };
+  const url = meta.authorization_endpoint + "?" + new URLSearchParams(params);
+  const consent = await fetch(url);
+  assert.equal(consent.status, 200, await consent.text());
+  const approve = (password, decision = "allow", from = origin) =>
+    fetch(url, {
+      method: "POST",
+      redirect: "manual",
+      headers: { Origin: from },
+      body: new URLSearchParams({ decision, password }),
+    });
+  assert.equal((await approve("wrong")).status, 403);
+  assert.equal(
+    (await approve(bindings.OWNER_PASSWORD, "allow", "https://example.com"))
+      .status,
+    403,
+  );
+  assert.match(
+    (await approve("", "deny")).headers.get("location"),
+    /access_denied/,
+  );
+  const accepted = await approve(bindings.OWNER_PASSWORD);
+  assert.equal(accepted.status, 303);
+  const result = new URL(accepted.headers.get("location")).searchParams;
+  assert.equal(result.get("state"), params.state);
+  const token = async (fields) => {
+    const r = await fetch(meta.token_endpoint, {
+      method: "POST",
+      body: new URLSearchParams({ client_id, resource: endpoint, ...fields }),
+    });
+    const data = await r.json();
+    assert.equal(r.status, 200, data.error_description);
+    return data;
+  };
+  const first = await token({
+    grant_type: "authorization_code",
+    code: result.get("code"),
+    code_verifier,
+    redirect_uri,
+  });
+  const checkToken = async (bearer) => {
+    const r = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + bearer,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    assert.equal(r.status, 200);
+    assert.ok((await r.json()).result.tools.length >= 12);
+  };
+  await checkToken(first.access_token);
+  const refreshed = await token({
+    grant_type: "refresh_token",
+    refresh_token: first.refresh_token,
+  });
+  await checkToken(refreshed.access_token);
 });
