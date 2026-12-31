@@ -252,6 +252,7 @@ static void radial(CGContextRef ctx, CGPoint center, CGFloat radius, UIColor *fr
 }
 - (void)runSmokeTest {
     UIWindow *window = self.view.window;
+    NSLog(@"Tap Check window %@, safe area %@", NSStringFromCGRect(window.bounds), NSStringFromUIEdgeInsets(window.safeAreaInsets));
     if (!window.isKeyWindow || window.hidden || dial.count) return;
     [tap sendActionsForControlEvents:UIControlEventTouchUpInside];
     if (dial.count != 1) return;

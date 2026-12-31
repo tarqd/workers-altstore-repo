@@ -13,13 +13,14 @@ compile() {
   plutil -lint "$app/Info.plist"
   xcrun --sdk "$sdk" clang -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" \
     -target "$target" -Os -fobjc-arc -framework UIKit -framework Foundation \
-    -framework QuartzCore main.m -o "$app/TapCheck"
+    -framework QuartzCore -framework CoreGraphics main.m -o "$app/TapCheck"
   codesign -fs - --timestamp=none "$app"
   codesign --verify --strict "$app"
 }
 
 xcodebuild -version
 xcrun simctl list devices available | grep -i Duo || true
+(xcrun simctl help 2>&1; xcrun simctl help io 2>&1; xcrun simctl help ui 2>&1) | grep -iE "fold|posture|hinge" || true
 compile iphoneos arm64-apple-ios14.0 iPhoneOS "$build/Payload/TapCheck.app"
 (cd "$build" && ditto -c -k --keepParent Payload TapCheck.ipa)
 if [[ "${1:-}" != "--test" ]]; then exit 0; fi
