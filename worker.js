@@ -33,7 +33,21 @@ async function mcp(env, req) {
           ? params.protocolVersion
           : supported[0],
         capabilities: { tools: {} },
-        serverInfo: { name: "feather-publisher", version: "1.0.0" },
+        serverInfo: {
+          name: "feather-publisher",
+          title: "Feather Publisher",
+          description:
+            "Publish iOS apps to your private Feather repository, update app listings, and roll back releases.",
+          version: "1.0.0",
+          websiteUrl: "https://github.com/tarqd/workers-altstore-repo",
+          icons: [
+            {
+              src: env.ORIGIN + "/icon.png",
+              mimeType: "image/png",
+              sizes: ["128x128"],
+            },
+          ],
+        },
       });
     }
     case "ping":
@@ -123,6 +137,8 @@ async function read(env, req, path) {
 async function route(req, env, ctx) {
   const url = new URL(req.url);
   if (url.origin !== env.ORIGIN) return missing();
+  // MCP clients fetch this static icon without the private subscription URL.
+  if (url.pathname === "/icon.png") return read(env, req, "icon.png");
   if (
     url.pathname === "/mcp" &&
     env.ADMIN_TOKEN &&

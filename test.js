@@ -86,8 +86,31 @@ async function setup(t, extra = {}) {
   };
   assert.ok((await client.listTools()).tools.length >= 10);
   await call("create_app", { ...app, name: "Example" });
-  return { call, request, mf };
+  return { call, request, mf, client };
 }
+
+test("MCP advertises Feather Publisher and a public icon", async (t) => {
+  const { client, request } = await setup(t);
+  const info = client.getServerVersion();
+  assert.equal(info.name, "feather-publisher");
+  assert.equal(info.title, "Feather Publisher");
+  assert.match(info.description, /iOS apps/);
+  assert.equal(
+    info.websiteUrl,
+    "https://github.com/tarqd/workers-altstore-repo",
+  );
+  const [icon] = info.icons;
+  assert.equal(icon.src, origin + "/icon.png");
+  const response = await request(icon.src);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), icon.mimeType);
+  const png = Buffer.from(await response.arrayBuffer());
+  assert.equal(png.toString("hex", 0, 8), "89504e470d0a1a0a");
+  assert.deepEqual(icon.sizes, [
+    png.readUInt32BE(16) + "x" + png.readUInt32BE(20),
+  ]);
+  assert.equal((await request(origin + "/source.json")).status, 404);
+});
 
 test("Feather feed, access controls and release lifecycle", async (t) => {
   const { call, request } = await setup(t);
