@@ -1,0 +1,27 @@
+name: Tap Check
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "samples/TapCheck/**"
+      - ".github/workflows/tap-check.yml"
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build iPhone IPA and test launch, increment and reset
+        run: samples/TapCheck/build.sh --test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: TapCheck
+          path: |
+            samples/TapCheck/build/TapCheck.ipa
+            samples/TapCheck/build/launch.png
+          if-no-files-found: warn
