@@ -1,3 +1,4 @@
+import { createRemoteJWKSet, jwtVerify } from "jose";
 import {
   OAuthProvider,
   authorizationErrorRedirect,
@@ -10,12 +11,29 @@ const chatCallback = (uri) =>
     uri,
   );
 
-async function fingerprint(secret) {
-  const bytes = new TextEncoder().encode(secret);
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).toHex();
+// Only trust Access assertions signed by this team for this single application.
+let keySet;
+async function isOwner(req, env) {
+  const jwt = req.headers.get("Cf-Access-Jwt-Assertion");
+  if (!jwt || !env.ACCESS_AUD || !env.ACCESS_ISSUER || !env.OWNER_EMAIL)
+    return false;
+  keySet ??= createRemoteJWKSet(
+    new URL("/cdn-cgi/access/certs", env.ACCESS_ISSUER),
+  );
+  try {
+    const { payload } = await jwtVerify(jwt, keySet, {
+      algorithms: ["RS256"],
+      issuer: env.ACCESS_ISSUER,
+      audience: env.ACCESS_AUD,
+      requiredClaims: ["exp", "sub", "email"],
+    });
+    return payload.type === "app" && payload.email === env.OWNER_EMAIL;
+  } catch {
+    return false;
+  }
 }
 
-function consent(callback, failed = false) {
+function consent(callback) {
   // Only exact allowlisted HTTPS callback strings reach this page.
   const body = `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -24,23 +42,20 @@ function consent(callback, failed = false) {
 *{box-sizing:border-box}body{margin:0;background:#f2f5f9;color:#151e32;font:16px/1.5 system-ui,sans-serif}
 main{max-width:465px;background:white;margin:8vh auto;padding:32px;border:1px solid #dce2ef;border-radius:20px}
 h1{line-height:1.18;font-size:26px;letter-spacing:-.6px}small{color:#4f5f76;overflow-wrap:anywhere}
-label{display:block;font-weight:600;margin:24px auto 8px}input,button{font:inherit;border-radius:9px;padding:11px 14px}
-input{width:100%;border:1px solid #9daabe}button{border:0;font-weight:600;cursor:pointer;background:#eaeef6;color:#253250}
+button{font:inherit;border-radius:9px;padding:11px 14px}
+button{border:0;font-weight:600;cursor:pointer;background:#eaeef6;color:#253250}
 button:first-child{background:#4235bb;color:white}footer{display:flex;gap:10px;margin:24px 0 16px}
-strong{color:#4334ae}[role=alert]{color:#ac223e}
+strong{color:#4334ae}
 </style>
 <main><strong>Feather Publisher</strong><h1>Allow ChatGPT to manage your repository?</h1>
 <p>This connection can read the private source link, edit apps, publish releases and permanently delete files.</p>
 <small>Return address<br>${callback}</small>
 <form method="post">
-<label for="password">Owner password</label>
-<input type="password" id="password" name="password" autocomplete="current-password" required>
-${failed ? '<p role="alert">Incorrect password. Try again.</p>' : ""}
+<p>Signed in with Cloudflare Access</p>
 <footer><button name="decision" value="allow">Allow access</button>
 <button name="decision" value="deny" formnovalidate>Cancel</button></footer>
 </form><small>Only approve a connection you started in ChatGPT.</small></main></html>`;
   return new Response(body, {
-    status: failed ? 403 : 200,
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Content-Security-Policy":
@@ -56,8 +71,9 @@ ${failed ? '<p role="alert">Incorrect password. Try again.</p>' : ""}
 
 async function authorize(req, env) {
   const url = new URL(req.url);
-  if (url.pathname !== "/authorize" || !env.OWNER_PASSWORD)
-    return new Response(null, { status: 404 });
+  if (url.pathname !== "/authorize") return new Response(null, { status: 404 });
+  if (!(await isOwner(req, env)))
+    return new Response("Cloudflare Access sign-in required", { status: 403 });
   const clientId = url.searchParams.get("client_id") || "";
   if (
     clientId.includes(":") &&
@@ -94,15 +110,12 @@ async function authorize(req, env) {
       authorizationErrorRedirect(auth, "access_denied"),
       303,
     );
-  const owner = await fingerprint(env.OWNER_PASSWORD);
-  if ((await fingerprint(form.get("password") || "")) !== owner)
-    return consent(auth.redirectUri, true);
   const { redirectTo } = await api.completeAuthorization({
     request: auth,
     userId: "owner",
     metadata: { client: "ChatGPT" },
     scope: auth.scope.length ? auth.scope : [scope],
-    props: { owner },
+    props: { owner: env.OWNER_EMAIL, audience: env.ACCESS_AUD },
     revokeExistingGrants: true,
   });
   return Response.redirect(redirectTo, 303);
@@ -114,8 +127,10 @@ export function oauth(origin, mcp) {
     apiHandler: {
       async fetch(req, env, ctx) {
         if (
-          !env.OWNER_PASSWORD ||
-          ctx.props?.owner !== (await fingerprint(env.OWNER_PASSWORD)) ||
+          !env.OWNER_EMAIL ||
+          !env.ACCESS_AUD ||
+          ctx.props?.owner !== env.OWNER_EMAIL ||
+          ctx.props?.audience !== env.ACCESS_AUD ||
           !ctx.auth?.scope.includes(scope)
         )
           return new Response(null, {

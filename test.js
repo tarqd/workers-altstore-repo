@@ -1,3 +1,19 @@
+import { generateKeyPair, exportJWK, SignJWT } from "jose";
+const pair = await generateKeyPair("RS256");
+const jwk = { ...(await exportJWK(pair.publicKey)), kid: "key1", alg: "RS256" };
+async function assertion(overrides = {}) {
+  return new SignJWT({
+    email: bindings.OWNER_EMAIL,
+    sub: "owner",
+    type: "app",
+    iss: bindings.ACCESS_ISSUER,
+    aud: [bindings.ACCESS_AUD],
+    exp: Math.floor(Date.now() / 1000) + 120,
+    ...overrides,
+  })
+    .setProtectedHeader({ alg: "RS256", kid: "key1" })
+    .sign(pair.privateKey);
+}
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
@@ -8,7 +24,9 @@ const origin = "http://127.0.0.1:18962";
 const bindings = {
   ORIGIN: origin,
   ADMIN_TOKEN: "token",
-  OWNER_PASSWORD: "test-password",
+  ACCESS_ISSUER: "https://test.cloudflareaccess.com",
+  ACCESS_AUD: "app-id",
+  OWNER_EMAIL: "owner@example.org",
   READ_KEY: "read",
   UPLOAD_KEY: "upload",
 };
@@ -20,6 +38,10 @@ async function setup(t, extra = {}) {
     port: 18962,
     host: "127.0.0.1",
     cf: false,
+    outboundService: async (req) => {
+      assert.equal(req.url, bindings.ACCESS_ISSUER + "/cdn-cgi/access/certs");
+      return Response.json({ keys: [jwk] });
+    },
     modules: true,
     scriptPath: "dist/worker.js",
     compatibilityDate: "2026-06-01",
@@ -201,26 +223,41 @@ test("ChatGPT registration, owner approval, PKCE, MCP calls and refresh", async 
     state: "my-random-state",
   };
   const url = meta.authorization_endpoint + "?" + new URLSearchParams(params);
-  const consent = await fetch(url);
+  const header = "Cf-Access-Jwt-Assertion";
+  const jwt = await assertion();
+  assert.equal((await fetch(url)).status, 403);
+  for (const invalid of [
+    { aud: "another-app" },
+    { iss: "https://other.example" },
+    { email: "visitor@example.org" },
+    { exp: 1 },
+    { type: "org" },
+  ]) {
+    assert.equal(
+      (await fetch(url, { headers: { [header]: await assertion(invalid) } }))
+        .status,
+      403,
+    );
+  }
+  const consent = await fetch(url, { headers: { [header]: jwt } });
   assert.equal(consent.status, 200, await consent.text());
-  const approve = (password, decision = "allow", from = origin) =>
+  const approve = (token, decision = "allow", from = origin) =>
     fetch(url, {
       method: "POST",
       redirect: "manual",
-      headers: { Origin: from },
-      body: new URLSearchParams({ decision, password }),
+      headers: { Origin: from, [header]: token },
+      body: new URLSearchParams({ decision }),
     });
   assert.equal((await approve("wrong")).status, 403);
   assert.equal(
-    (await approve(bindings.OWNER_PASSWORD, "allow", "https://example.com"))
-      .status,
+    (await approve(jwt, "allow", "https://example.com")).status,
     403,
   );
   assert.match(
-    (await approve("", "deny")).headers.get("location"),
+    (await approve(jwt, "deny")).headers.get("location"),
     /access_denied/,
   );
-  const accepted = await approve(bindings.OWNER_PASSWORD);
+  const accepted = await approve(jwt);
   assert.equal(accepted.status, 303);
   const result = new URL(accepted.headers.get("location")).searchParams;
   assert.equal(result.get("state"), params.state);

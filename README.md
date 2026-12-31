@@ -20,9 +20,13 @@ In Feather, open Sources, add a source and paste the secret source.json link fro
 
 ### ChatGPT
 
-Create a custom app in ChatGPT's Apps settings with developer mode enabled. Set the MCP server URL to https://alt-publisher.tarq.workers.dev/mcp and select OAuth. Use automatic client registration. Leave client credentials blank. On the Feather Publisher page at https://alt-publisher.tarq.workers.dev/authorize enter the separate owner password from the private access file, then allow access. Never paste the owner password into chat.
+Create a custom app in ChatGPT's Apps settings with developer mode enabled. Set the MCP server URL to https://alt-publisher.tarq.workers.dev/mcp and select OAuth. Use automatic client registration. Leave client credentials blank. Sign in through Cloudflare Access using the authorized Cloudflare account, then select **Allow access** on the Feather Publisher approval page. Reconnect any ChatGPT app previously authorized with the owner password.
 
-The OAuth server accepts ChatGPT metadata documents and dynamic registration with ChatGPT callbacks. It requires PKCE S256 and owner approval. The repo:manage permission gives full management access, including deletions and access to the private source link. Access tokens last one hour. Refresh tokens rotate and grants last 30 days. Reconnect when the grant expires. The Worker checks the owner password fingerprint associated with each grant. Rotating OWNER_PASSWORD invalidates access from prior grants.
+For passkey enrollment, select **Sign in with a passkey**, then **Don't have a passkey? Set one up**. Verify with Cloudflare, name and save the passkey, then return to sign in. See [Cloudflare's enrollment instructions](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/passkeys/).
+
+Cloudflare Access protects only the browser endpoint /authorize. Configure a self-hosted Access application for that exact hostname and path with a 720-hour session, Cloudflare and Passkeys login methods, and a single Allow policy for the owner email. The Worker verifies the signed Access application token, issuer, audience, expiration and email before showing or processing consent. The Worker serves OAuth discovery, registration, MCP requests, token refresh, uploads and subscription links independently.
+
+ChatGPT uses OAuth with PKCE S256. The repo:manage permission grants full management, including deletion and reading the private source URL. The Access application session and the OAuth grant each last up to 30 days from their respective start times. OAuth access tokens last one hour and refresh automatically. Reconnect when the grant expires. Signing out of the browser or revoking a Cloudflare Access session does not revoke an existing OAuth grant. To cut off an existing connection, revoke its OAuth grant or disconnect the app. Changing OWNER_EMAIL or ACCESS_AUD in the Worker invalidates authorization from prior grants.
 
 ### Codex
 
@@ -59,7 +63,9 @@ Run `npm ci && npm test` on Node 24. Tests start Miniflare on loopback port 1896
 | STORE | Private R2 bucket alt-publisher |
 | ORIGIN | https://alt-publisher.tarq.workers.dev without trailing slash |
 | OAUTH_KV | Dedicated KV namespace alt-publisher-oauth |
-| OWNER_PASSWORD | Independent random high-entropy secret for approving ChatGPT connections |
+| OWNER_EMAIL | Exact email permitted by the Access application policy |
+| ACCESS_ISSUER | HTTPS origin of your Cloudflare Access team without a trailing slash |
+| ACCESS_AUD | Audience tag of the Access application covering /authorize |
 | ADMIN_TOKEN | Independent random 32-byte hex secret for MCP |
 | READ_KEY | Independent random 32-byte hex secret in the subscription path |
 | UPLOAD_KEY | Independent random 32-byte hex secret for upload signatures |
