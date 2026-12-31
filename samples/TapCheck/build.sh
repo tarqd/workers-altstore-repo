@@ -19,8 +19,6 @@ compile() {
 }
 
 xcodebuild -version
-xcrun simctl list devices available | grep -i Duo || true
-(xcrun simctl help 2>&1; xcrun simctl help io 2>&1; xcrun simctl help ui 2>&1) | grep -iE "fold|posture|hinge" || true
 compile iphoneos arm64-apple-ios14.0 iPhoneOS "$build/Payload/TapCheck.app"
 (cd "$build" && ditto -c -k --keepParent Payload TapCheck.ipa)
 if [[ "${1:-}" != "--test" ]]; then exit 0; fi
@@ -36,6 +34,21 @@ for key in sorted(devices,reverse=True):
             print(d["udid"])
             sys.exit(0)
 sys.exit("No iPhone simulator installed")')
+capture_displays() {
+  # A Duo has two framebuffers. simctl lists their IDs when asked to choose.
+  local output ids id
+  if output=$(xcrun simctl io "$device" screenshot "$build/launch.png" 2>&1); then
+    return 0
+  fi
+  echo "$output"
+  ids=$(echo "$output" | sed -nE 's/.*--display=([0-9]+) .*/\1/p')
+  [[ -n "$ids" ]] || return 1
+  for id in $ids; do
+    xcrun simctl io "$device" screenshot --display="$id" "$build/display-$id.png" || echo "Display $id unavailable"
+  done
+  # An inactive display may not have an image.
+  compgen -G "$build/display-*.png" >/dev/null
+}
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$build/TapCheck.app"
 bundle=io.tarq.feather.tapcheck
@@ -46,13 +59,13 @@ xcrun simctl launch --terminate-running-process "$device" "$bundle" --smoke-test
 for i in {1..45}; do
   if [[ -s "$marker" ]]; then
     cat "$marker"
-    cp "$data"/Documents/{inner,outer,landscape,compact}.png "$build/"
+    cp "$data"/Documents/{inner,outer,landscape,compact,window}.png "$build/"
     sleep 2
-    xcrun simctl io "$device" screenshot "$build/launch.png"
+    capture_displays || echo "Using the app window capture instead"
     exit 0
   fi
   sleep 1
 done
-xcrun simctl io "$device" screenshot "$build/launch.png" || true
+capture_displays || true
 xcrun simctl spawn "$device" log show --last 2m --predicate 'process == "TapCheck"' | tail -80
 exit 1

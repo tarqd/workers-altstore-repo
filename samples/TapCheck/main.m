@@ -95,6 +95,9 @@ static void radial(CGContextRef ctx, CGPoint center, CGFloat radius, UIColor *fr
     CAGradientLayer *sky;
     NSUInteger beforeReset;
     BOOL haptics;
+#if TARGET_OS_SIMULATOR
+    UIEdgeInsets previewInsets;
+#endif
     UIImpactFeedbackGenerator *impact;
 }
 @end
@@ -167,7 +170,12 @@ static void radial(CGContextRef ctx, CGPoint center, CGFloat radius, UIColor *fr
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    [self layoutInArea:self.view.safeAreaLayoutGuide.layoutFrame];
+    CGRect area = self.view.safeAreaLayoutGuide.layoutFrame;
+#if TARGET_OS_SIMULATOR
+    if (!UIEdgeInsetsEqualToEdgeInsets(previewInsets, UIEdgeInsetsZero))
+        area = UIEdgeInsetsInsetRect(self.view.bounds,previewInsets);
+#endif
+    [self layoutInArea:area];
 }
 - (void)layoutInArea:(CGRect)area {
     [CATransaction begin];
@@ -230,6 +238,7 @@ static void radial(CGContextRef ctx, CGPoint center, CGFloat radius, UIColor *fr
 }
 #if TARGET_OS_SIMULATOR
 - (BOOL)checkSize:(CGSize)size insets:(UIEdgeInsets)insets file:(NSString *)name {
+    previewInsets = insets;
     self.view.frame = (CGRect){CGPointZero, size};
     [self.view layoutIfNeeded];
     CGRect area = UIEdgeInsetsInsetRect(self.view.bounds,insets);
@@ -252,7 +261,13 @@ static void radial(CGContextRef ctx, CGPoint center, CGFloat radius, UIColor *fr
 }
 - (void)runSmokeTest {
     UIWindow *window = self.view.window;
-    NSLog(@"Tap Check window %@, safe area %@", NSStringFromCGRect(window.bounds), NSStringFromUIEdgeInsets(window.safeAreaInsets));
+    if (window) {
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:window.bounds];
+        NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [window.layer renderInContext:ctx.CGContext];
+        }];
+        [png writeToFile:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/window.png"] atomically:YES];
+    }
     if (!window.isKeyWindow || window.hidden || dial.count) return;
     [tap sendActionsForControlEvents:UIControlEventTouchUpInside];
     if (dial.count != 1) return;
