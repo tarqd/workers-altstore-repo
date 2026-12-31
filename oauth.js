@@ -11,6 +11,39 @@ const chatCallback = (uri) =>
     uri,
   );
 
+const claudeCallback = "https://claude.ai/api/mcp/auth_callback";
+const codeClient = "https://claude.ai/oauth/claude-code-client-metadata";
+
+// Classify only fixed callbacks before looking up a metadata document.
+// The provider then verifies the request against the registered redirect URIs.
+function clientFor(clientId, redirect) {
+  const dynamic = clientId && !clientId.includes(":");
+  if (
+    chatCallback(redirect) &&
+    (dynamic ||
+      /^https:\/\/chatgpt\.com\/oauth\/(?:[A-Za-z0-9_-]+\/)?client\.json$/.test(
+        clientId,
+      ))
+  )
+    return "ChatGPT";
+  if (
+    redirect === claudeCallback &&
+    (dynamic ||
+      (clientId !== codeClient &&
+        /^https:\/\/claude\.ai\/[\w./~-]+$/.test(clientId)))
+  )
+    return "Claude";
+  if (
+    clientId === codeClient &&
+    /^http:\/\/(?:localhost|127\.0\.0\.1):[1-9]\d{0,4}\/callback$/.test(
+      redirect,
+    ) &&
+    URL.canParse(redirect)
+  )
+    return "Claude Code";
+  return null;
+}
+
 // Only trust Access assertions signed by this team for this single application.
 let keySet;
 async function isOwner(req, env) {
@@ -33,8 +66,8 @@ async function isOwner(req, env) {
   }
 }
 
-function consent(callback) {
-  // Only exact allowlisted HTTPS callback strings reach this page.
+function consent(callback, client) {
+  // Only validated callback strings and fixed client labels reach this page.
   const body = `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Connect Feather Publisher</title>
@@ -47,19 +80,20 @@ button{border:0;font-weight:600;cursor:pointer;background:#eaeef6;color:#253250}
 button:first-child{background:#4235bb;color:white}footer{display:flex;gap:10px;margin:24px 0 16px}
 strong{color:#4334ae}
 </style>
-<main><strong>Feather Publisher</strong><h1>Allow ChatGPT to manage your repository?</h1>
+<main><strong>Feather Publisher</strong><h1>Allow ${client} to manage your repository?</h1>
 <p>This connection can read the private source link, edit apps, publish releases and permanently delete files.</p>
 <small>Return address<br>${callback}</small>
 <form method="post">
 <p>Signed in with Cloudflare Access</p>
 <footer><button name="decision" value="allow">Allow access</button>
 <button name="decision" value="deny" formnovalidate>Cancel</button></footer>
-</form><small>Only approve a connection you started in ChatGPT.</small></main></html>`;
+</form><small>Only approve a connection you started in ${client}.</small></main></html>`;
   return new Response(body, {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Content-Security-Policy":
-        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com",
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' " +
+        new URL(callback).origin,
       "X-Frame-Options": "DENY",
       "X-Content-Type-Options": "nosniff",
       // Same-origin form POSTs need an Origin header, including on Safari.
@@ -75,18 +109,18 @@ async function authorize(req, env) {
   if (!(await isOwner(req, env)))
     return new Response("Cloudflare Access sign-in required", { status: 403 });
   const clientId = url.searchParams.get("client_id") || "";
-  if (
-    clientId.includes(":") &&
-    !/^https:\/\/chatgpt\.com\/oauth\/(?:[A-Za-z0-9_-]+\/)?client\.json$/.test(
-      clientId,
-    )
-  )
-    return new Response("Unexpected client", { status: 400 });
+  const redirect = url.searchParams.get("redirect_uri");
+  const client = clientFor(clientId, redirect);
+  if (!client)
+    return new Response("Unsupported OAuth client or callback.", {
+      status: 400,
+    });
   const api = env.OAUTH_PROVIDER;
   const auth = await api.parseAuthRequest(req).catch(() => null);
   if (
     !auth ||
-    !chatCallback(auth.redirectUri) ||
+    auth.clientId !== clientId ||
+    auth.redirectUri !== redirect ||
     !auth.state ||
     auth.codeChallengeMethod !== "S256" ||
     !/^[\w-]{43}$/.test(auth.codeChallenge || "") ||
@@ -94,7 +128,7 @@ async function authorize(req, env) {
     (auth.scope.length && !auth.scope.includes(scope))
   )
     return new Response("Invalid authorization request", { status: 400 });
-  if (req.method === "GET") return consent(auth.redirectUri);
+  if (req.method === "GET") return consent(auth.redirectUri, client);
   if (
     req.method !== "POST" ||
     req.headers.get("Origin") !== env.ORIGIN ||
@@ -113,7 +147,7 @@ async function authorize(req, env) {
   const { redirectTo } = await api.completeAuthorization({
     request: auth,
     userId: "owner",
-    metadata: { client: "ChatGPT" },
+    metadata: { client },
     scope: auth.scope.length ? auth.scope : [scope],
     props: { owner: env.OWNER_EMAIL, audience: env.ACCESS_AUD },
     revokeExistingGrants: true,
@@ -151,10 +185,17 @@ export function oauth(origin, mcp) {
     clientRegistrationEndpoint: "/oauth/register",
     clientRegistrationCallback({ clientMetadata }) {
       const uris = clientMetadata.redirect_uris;
-      if (!Array.isArray(uris) || !uris.length || !uris.every(chatCallback))
+      if (
+        !Array.isArray(uris) ||
+        !uris.length ||
+        !(
+          uris.every(chatCallback) ||
+          uris.every((uri) => uri === claudeCallback)
+        )
+      )
         return {
           code: "invalid_redirect_uri",
-          description: "Use the ChatGPT callback URL.",
+          description: "Use the ChatGPT or Claude callback URL.",
         };
     },
     clientIdMetadataDocumentEnabled: true,

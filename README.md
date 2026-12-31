@@ -18,15 +18,23 @@ In Feather, open Sources, add a source and paste the secret source.json link fro
 
 ## Connect the agent
 
+### Claude
+
+In [Claude Connectors](https://claude.ai/customize/connectors), add a custom connector using `https://alt-publisher.tarq.workers.dev/mcp`. Leave the OAuth client ID and secret empty for automatic discovery. Sign in with Cloudflare Access and approve the connection. If you tried connecting before Claude support was enabled, start a new authentication attempt.
+
+The Worker supports [Client ID Metadata Documents (CIMD)](https://claude.com/docs/connectors/building/authentication) for Claude. Hosted Claude returns to `https://claude.ai/api/mcp/auth_callback`. Claude Code uses its [native client metadata](https://claude.ai/oauth/claude-code-client-metadata) and a loopback callback on localhost or 127.0.0.1. The OAuth provider verifies the metadata and registered redirect URI. Dynamic registration is also available for hosted Claude.
+
 ### ChatGPT
 
 Create a custom app in ChatGPT's Apps settings with developer mode enabled. Set the MCP server URL to https://alt-publisher.tarq.workers.dev/mcp and select OAuth. Use automatic client registration. Leave client credentials blank. Sign in through Cloudflare Access using the authorized Cloudflare account, then select **Allow access** on the Feather Publisher approval page. Reconnect any ChatGPT app previously authorized with the owner password.
+
+### Cloudflare Access for Claude and ChatGPT
 
 For passkey enrollment, select **Sign in with a passkey**, then **Don't have a passkey? Set one up**. Verify with Cloudflare, name and save the passkey, then return to sign in. See [Cloudflare's enrollment instructions](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/passkeys/).
 
 Cloudflare Access protects only the browser endpoint /authorize. Configure a self-hosted Access application for that exact hostname and path with a 720-hour session, Cloudflare and Passkeys login methods, and a single Allow policy for the owner email. The Worker verifies the signed Access application token, issuer, audience, expiration and email before showing or processing consent. The Worker serves OAuth discovery, registration, MCP requests, token refresh, uploads and subscription links independently.
 
-ChatGPT uses OAuth with PKCE S256. The repo:manage permission grants full management, including deletion and reading the private source URL. The Access application session and the OAuth grant each last up to 30 days from their respective start times. OAuth access tokens last one hour and refresh automatically. Reconnect when the grant expires. Signing out of the browser or revoking a Cloudflare Access session does not revoke an existing OAuth grant. To cut off an existing connection, revoke its OAuth grant or disconnect the app. Changing OWNER_EMAIL or ACCESS_AUD in the Worker invalidates authorization from prior grants.
+Both clients use OAuth with PKCE S256. The repo:manage permission grants full management, including deletion and reading the private source URL. The Access application session and the OAuth grant each last up to 30 days from their respective start times. OAuth access tokens last one hour and refresh automatically. Reconnect when the grant expires. Signing out of the browser or revoking a Cloudflare Access session does not revoke an existing OAuth grant. To cut off an existing connection, revoke its OAuth grant or disconnect the app. Changing OWNER_EMAIL or ACCESS_AUD in the Worker invalidates authorization from prior grants.
 
 ### Codex
 

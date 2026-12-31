@@ -33,12 +33,28 @@ const bindings = {
 const bundleIdentifier = "org.test.app";
 const app = { bundleIdentifier };
 const data = Buffer.from("PK\x03\x04test");
+const hostedCallback = "https://claude.ai/api/mcp/auth_callback";
+const hostedClient = "https://claude.ai/oauth/test-client.json";
+const codeClient = "https://claude.ai/oauth/claude-code-client-metadata";
 async function setup(t, extra = {}) {
   const mf = new Miniflare({
     port: 18962,
     host: "127.0.0.1",
     cf: false,
     outboundService: async (req) => {
+      if ([hostedClient, codeClient].includes(req.url)) {
+        const native = req.url === codeClient;
+        return Response.json({
+          client_id: req.url,
+          client_name: native ? "Claude Code" : "Claude",
+          redirect_uris: native
+            ? ["http://localhost/callback", "http://127.0.0.1/callback"]
+            : [hostedCallback],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+        });
+      }
       assert.equal(req.url, bindings.ACCESS_ISSUER + "/cdn-cgi/access/certs");
       return Response.json({ keys: [jwk] });
     },
@@ -179,119 +195,169 @@ test("multipart stream to R2", async (t) => {
 
 import { randomBytes, createHash } from "node:crypto";
 
-test("ChatGPT registration, owner approval, PKCE, MCP calls and refresh", async (t) => {
-  await setup(t);
-  const endpoint = origin + "/mcp";
-  const resp = await fetch(endpoint);
-  assert.equal(resp.status, 401);
-  const discovery = resp.headers
-    .get("www-authenticate")
-    .match(/resource_metadata="([^"]+)"/)[1];
-  const resource = await (await fetch(discovery)).json();
-  assert.equal(resource.resource, endpoint);
-  const meta = await (
-    await fetch(origin + "/.well-known/oauth-authorization-server")
-  ).json();
-  const redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect";
-  const register = (uri) =>
-    fetch(meta.registration_endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        client_name: "ChatGPT",
-        redirect_uris: [uri],
-        token_endpoint_auth_method: "none",
-        grant_types: ["authorization_code", "refresh_token"],
-      }),
-    });
-  assert.equal((await register("https://invalid.example/")).status, 400);
-  const registered = await register(redirect_uri);
-  const { client_id } = await registered.json();
-  assert.ok(client_id);
-  const code_verifier = randomBytes(32).toString("base64url");
-  const code_challenge = createHash("sha256")
-    .update(code_verifier)
-    .digest("base64url");
-  const params = {
-    client_id,
-    redirect_uri,
-    code_challenge,
-    code_challenge_method: "S256",
-    resource: endpoint,
-    scope: "repo:manage offline_access",
-    response_type: "code",
-    state: "my-random-state",
-  };
-  const url = meta.authorization_endpoint + "?" + new URLSearchParams(params);
-  const header = "Cf-Access-Jwt-Assertion";
-  const jwt = await assertion();
-  assert.equal((await fetch(url)).status, 403);
-  for (const invalid of [
-    { aud: "another-app" },
-    { iss: "https://other.example" },
-    { email: "visitor@example.org" },
-    { exp: 1 },
-    { type: "org" },
-  ]) {
-    assert.equal(
-      (await fetch(url, { headers: { [header]: await assertion(invalid) } }))
-        .status,
-      403,
-    );
-  }
-  const consent = await fetch(url, { headers: { [header]: jwt } });
-  assert.equal(consent.status, 200, await consent.text());
-  const approve = (token, decision = "allow", from = origin) =>
-    fetch(url, {
-      method: "POST",
-      redirect: "manual",
-      headers: { Origin: from, [header]: token },
-      body: new URLSearchParams({ decision }),
-    });
-  assert.equal((await approve("wrong")).status, 403);
-  assert.equal(
-    (await approve(jwt, "allow", "https://example.com")).status,
-    403,
+for (const [label, redirect_uri, metadataURL] of [
+  ["ChatGPT", "https://chatgpt.com/connector_platform_oauth_redirect"],
+  ["Claude", hostedCallback],
+  ["Claude", hostedCallback, hostedClient],
+  ["Claude Code", "http://localhost:3118/callback", codeClient],
+  ["Claude Code", "http://127.0.0.1:51234/callback", codeClient],
+]) {
+  test(
+    label +
+      " OAuth " +
+      (metadataURL ? "metadata" : "registration") +
+      " " +
+      redirect_uri +
+      " approval, PKCE, tools and refresh",
+    async (t) => {
+      await setup(t);
+      const endpoint = origin + "/mcp";
+      const resp = await fetch(endpoint);
+      assert.equal(resp.status, 401);
+      const discovery = resp.headers
+        .get("www-authenticate")
+        .match(/resource_metadata="([^"]+)"/)[1];
+      const resource = await (await fetch(discovery)).json();
+      assert.equal(resource.resource, endpoint);
+      const meta = await (
+        await fetch(origin + "/.well-known/oauth-authorization-server")
+      ).json();
+
+      const register = (uri) =>
+        fetch(meta.registration_endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            client_name: label,
+            redirect_uris: [uri],
+            token_endpoint_auth_method: "none",
+            grant_types: ["authorization_code", "refresh_token"],
+          }),
+        });
+      assert.equal((await register("https://invalid.example/")).status, 400);
+      const client_id =
+        metadataURL || (await (await register(redirect_uri)).json()).client_id;
+      assert.ok(client_id);
+      const code_verifier = randomBytes(32).toString("base64url");
+      const code_challenge = createHash("sha256")
+        .update(code_verifier)
+        .digest("base64url");
+      const params = {
+        client_id,
+        redirect_uri,
+        code_challenge,
+        code_challenge_method: "S256",
+        resource: endpoint,
+        scope: "repo:manage offline_access",
+        response_type: "code",
+        state: "my-random-state",
+      };
+      const url =
+        meta.authorization_endpoint + "?" + new URLSearchParams(params);
+      const header = "Cf-Access-Jwt-Assertion";
+      const jwt = await assertion();
+      assert.equal((await fetch(url)).status, 403);
+      for (const invalid of [
+        { aud: "another-app" },
+        { iss: "https://other.example" },
+        { email: "visitor@example.org" },
+        { exp: 1 },
+        { type: "org" },
+      ]) {
+        assert.equal(
+          (
+            await fetch(url, {
+              headers: { [header]: await assertion(invalid) },
+            })
+          ).status,
+          403,
+        );
+      }
+      const consent = await fetch(url, { headers: { [header]: jwt } });
+      const html = await consent.text();
+      assert.equal(consent.status, 200, html);
+      assert.ok(html.includes("Allow " + label + " to manage"));
+      assert.ok(
+        consent.headers
+          .get("content-security-policy")
+          .includes(new URL(redirect_uri).origin),
+      );
+      for (const [client_id, redirect_uri] of [
+        ["https://claude.ai.invalid.example/file", hostedCallback],
+        [hostedClient, "https://claude.ai/api/mcp/auth_callback/other"],
+        [hostedClient, "http://localhost:3118/callback"],
+        [codeClient, "http://example.org:3118/callback"],
+        [codeClient, "http://127.0.0.1:3118/other"],
+      ]) {
+        const bad =
+          meta.authorization_endpoint +
+          "?" +
+          new URLSearchParams({ ...params, client_id, redirect_uri });
+        assert.equal(
+          (await fetch(bad, { headers: { [header]: jwt } })).status,
+          400,
+        );
+      }
+      const approve = (token, decision = "allow", from = origin) =>
+        fetch(url, {
+          method: "POST",
+          redirect: "manual",
+          headers: { Origin: from, [header]: token },
+          body: new URLSearchParams({ decision }),
+        });
+      assert.equal((await approve("wrong")).status, 403);
+      assert.equal(
+        (await approve(jwt, "allow", "https://example.com")).status,
+        403,
+      );
+      assert.match(
+        (await approve(jwt, "deny")).headers.get("location"),
+        /access_denied/,
+      );
+      const accepted = await approve(jwt);
+      assert.equal(accepted.status, 303);
+      assert.ok(
+        accepted.headers.get("location").startsWith(redirect_uri + "?"),
+      );
+      const result = new URL(accepted.headers.get("location")).searchParams;
+      assert.equal(result.get("state"), params.state);
+      const token = async (fields) => {
+        const r = await fetch(meta.token_endpoint, {
+          method: "POST",
+          body: new URLSearchParams({
+            client_id,
+            resource: endpoint,
+            ...fields,
+          }),
+        });
+        const data = await r.json();
+        assert.equal(r.status, 200, data.error_description);
+        return data;
+      };
+      const first = await token({
+        grant_type: "authorization_code",
+        code: result.get("code"),
+        code_verifier,
+        redirect_uri,
+      });
+      const checkToken = async (bearer) => {
+        const r = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + bearer,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        });
+        assert.equal(r.status, 200);
+        assert.ok((await r.json()).result.tools.length >= 12);
+      };
+      await checkToken(first.access_token);
+      const refreshed = await token({
+        grant_type: "refresh_token",
+        refresh_token: first.refresh_token,
+      });
+      await checkToken(refreshed.access_token);
+    },
   );
-  assert.match(
-    (await approve(jwt, "deny")).headers.get("location"),
-    /access_denied/,
-  );
-  const accepted = await approve(jwt);
-  assert.equal(accepted.status, 303);
-  const result = new URL(accepted.headers.get("location")).searchParams;
-  assert.equal(result.get("state"), params.state);
-  const token = async (fields) => {
-    const r = await fetch(meta.token_endpoint, {
-      method: "POST",
-      body: new URLSearchParams({ client_id, resource: endpoint, ...fields }),
-    });
-    const data = await r.json();
-    assert.equal(r.status, 200, data.error_description);
-    return data;
-  };
-  const first = await token({
-    grant_type: "authorization_code",
-    code: result.get("code"),
-    code_verifier,
-    redirect_uri,
-  });
-  const checkToken = async (bearer) => {
-    const r = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer " + bearer,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-    });
-    assert.equal(r.status, 200);
-    assert.ok((await r.json()).result.tools.length >= 12);
-  };
-  await checkToken(first.access_token);
-  const refreshed = await token({
-    grant_type: "refresh_token",
-    refresh_token: first.refresh_token,
-  });
-  await checkToken(refreshed.access_token);
-});
+}
