@@ -18,6 +18,8 @@ compile() {
   codesign --verify --strict "$app"
 }
 
+xcodebuild -version
+xcrun simctl list devices available | grep -i Duo || true
 compile iphoneos arm64-apple-ios14.0 iPhoneOS "$build/Payload/TapCheck.app"
 (cd "$build" && ditto -c -k --keepParent Payload TapCheck.ipa)
 if [[ "${1:-}" != "--test" ]]; then exit 0; fi
@@ -27,7 +29,7 @@ device=$(xcrun simctl list devices available -j | python3 -c '
 import json,sys
 devices=json.load(sys.stdin)["devices"]
 for key in sorted(devices,reverse=True):
-    for d in devices[key]:
+    for d in sorted(devices[key],key=lambda d: "Duo" not in d["name"]):
         if "iOS-" in key and d["name"].startswith("iPhone"):
             print(key, d["name"], file=sys.stderr)
             print(d["udid"])
@@ -43,6 +45,7 @@ xcrun simctl launch --terminate-running-process "$device" "$bundle" --smoke-test
 for i in {1..45}; do
   if [[ -s "$marker" ]]; then
     cat "$marker"
+    cp "$data"/Documents/{inner,outer,landscape,compact}.png "$build/"
     sleep 2
     xcrun simctl io "$device" screenshot "$build/launch.png"
     exit 0
